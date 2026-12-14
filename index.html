@@ -60,6 +60,10 @@
   #report ul { margin: 0; padding-left: 20px; }
   pre.note { white-space: pre-wrap; font: 14px/1.45 inherit; font-family: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0; max-height: 320px; overflow: auto; }
   .ok { color: var(--ok); font-weight: 600; }
+  .warn { border-color: #f59e0b; background: #fffbeb; color: #78350f; font-size: 14px; }
+  @media (prefers-color-scheme: dark) { .warn { background: #2a2110; color: #fcd34d; } }
+  #testOut { font-size: 14px; display: grid; gap: 6px; }
+  #testOut .line b { display: inline-block; min-width: 92px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -79,9 +83,12 @@
   </section>
 
   <section id="intro">
+    <div class="card warn" id="envWarn" hidden></div>
     <p class="hint" id="introText">Loading…</p>
     <button class="btn block" id="startBtn" hidden>Start debrief</button>
     <button class="btn secondary block" id="restartBtn" hidden>Start over</button>
+    <button class="btn secondary block" id="testBtn">Test sound &amp; mic</button>
+    <div class="card" id="testOut" hidden></div>
   </section>
 
   <section id="chat" hidden aria-live="polite"></section>
@@ -124,8 +131,21 @@
     intro: $('intro'), introText: $('introText'), startBtn: $('startBtn'), restartBtn: $('restartBtn'),
     chat: $('chat'), dock: $('dock'), status: $('status'), input: $('input'),
     sendBtn: $('sendBtn'), micBtn: $('micBtn'), repeatBtn: $('repeatBtn'), skipBtn: $('skipBtn'), finishBtn: $('finishBtn'),
-    report: $('report'),
+    report: $('report'), envWarn: $('envWarn'), testBtn: $('testBtn'), testOut: $('testOut'),
   };
+
+  // ---------- Environment checks ----------
+  const UA = navigator.userAgent;
+  const IOS = /iPhone|iPad|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const IOS_OTHER_BROWSER = IOS && /CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/.test(UA);
+  const IN_APP = (IOS && !/Safari\//.test(UA)) || /; wv\)|FBAN|FBAV|Instagram|GSA\/|Line\//.test(UA);
+  function envWarning() {
+    if (IN_APP) return 'Voice doesn\'t work inside another app\'s built-in browser. Open this page in ' +
+      (IOS ? 'Safari: tap the Share or ⋯ button and choose "Open in Safari".' : 'Chrome: tap ⋮ and choose "Open in Chrome".');
+    if (IOS_OTHER_BROWSER) return 'On iPhone, voice works most reliably in Safari. If you have trouble, copy this link into Safari.';
+    if (!window.isSecureContext) return 'Voice needs a secure (https) page.';
+    return '';
+  }
 
   const state = {
     history: [], meeting: null, busy: false, speaking: false, listening: false,
@@ -168,7 +188,8 @@
   function speak(text) {
     return new Promise(resolve => {
       if (!state.voiceOn || !synth || !text) return resolve();
-      synth.cancel();
+      // Note: calling cancel() right before speak() silently drops the speech in Safari, so only queue.
+      if (synth.paused) synth.resume();
       utterance = new SpeechSynthesisUtterance(text);
       voice = voice || pickVoice();
       if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
@@ -200,7 +221,15 @@
     return pieces.join(' ');
   }
 
-  function startListening() {
+  const SR_ERRORS = {
+    'audio-capture': 'No microphone was found. Check that no other app is using it.',
+    'network': 'The speech service couldn\'t be reached. Check your connection' + (IOS ? '.' : ', and make sure the Google app is installed and up to date.'),
+    'language-not-supported': 'Voice input doesn\'t support your phone\'s language setting.',
+    'service-not-allowed': IOS ? 'Speech recognition is off. Turn on Dictation: Settings > General > Keyboard > Enable Dictation.' : 'Speech recognition is not allowed in this browser.',
+  };
+
+  // fromTap: true when the person tapped the mic. iPhones may refuse to start listening without a tap.
+  function startListening(fromTap) {
     if (!SR) { el.input.focus(); return; }
     if (state.busy || state.finished) return;
     stopSpeaking();
@@ -222,9 +251,14 @@
     };
     r.onerror = e => {
       if (rec !== r) return;
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
-        wantListening = false;
-        setStatus('Microphone is blocked. Allow mic access for this site, or type your answer.', true);
+      if (e.error === 'no-speech' || e.error === 'aborted') return; // onend restarts or stops
+      wantListening = false;
+      if (e.error === 'not-allowed') {
+        setStatus(fromTap
+          ? 'Microphone access is blocked. ' + (IOS ? 'Settings > Safari > Microphone > Allow, then reload.' : 'Tap the lock icon in the address bar, allow the microphone, then reload.')
+          : 'Tap the mic to answer.', !!fromTap);
+      } else {
+        setStatus((SR_ERRORS[e.error] || 'Voice input stopped (' + e.error + ').') + ' You can also type.', true);
       }
     };
     r.onend = () => {
@@ -423,8 +457,14 @@
 
   // ---------- Start ----------
   async function begin() {
-    // Unlock audio on iOS: speech must start inside a tap.
-    if (synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); }
+    // Phones only allow speech and mic access that starts inside a tap, so do both right here.
+    if (synth && state.voiceOn) {
+      const u = new SpeechSynthesisUtterance('Starting your debrief.');
+      voice = voice || pickVoice();
+      if (voice) { u.voice = voice; u.lang = voice.lang; }
+      synth.speak(u);
+    }
+    primeMic();
     keepAwake();
     el.intro.hidden = true; el.chat.hidden = false; el.dock.hidden = false; el.toggles.hidden = false;
     state.history.forEach(m => drawMsg(m.role, m.text));
@@ -436,12 +476,73 @@
     if (state.voiceOn && SR) startListening();
   }
 
+  // Ask for microphone permission up front, then release the mic right away
+  // (keeping it open would route iPhone audio to the quiet earpiece).
+  async function primeMic() {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return true;
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach(t => t.stop());
+      return true;
+    } catch (e) {
+      return e && e.name ? e.name : 'error';
+    }
+  }
+
+  // ---------- Sound & mic test ----------
+  async function runTest() {
+    const out = el.testOut;
+    out.hidden = false; out.innerHTML = '';
+    const line = (label, text, bad) => {
+      const d = document.createElement('div'); d.className = 'line' + (bad ? ' error' : '');
+      const b = document.createElement('b'); b.textContent = label;
+      d.appendChild(b); d.appendChild(document.createTextNode(' ' + text)); out.appendChild(d); return d;
+    };
+    line('Browser:', IN_APP ? 'in-app browser (voice usually blocked here)' : IOS_OTHER_BROWSER ? 'non-Safari iPhone browser' : 'OK', IN_APP);
+    line('Page:', window.isSecureContext ? 'secure (https)' : 'NOT secure: voice needs https', !window.isSecureContext);
+
+    // 1) Sound: must start inside this tap
+    if (!synth) line('Sound:', 'not supported in this browser', true);
+    else {
+      const u = new SpeechSynthesisUtterance('Sound test. If you can hear this, sound is working.');
+      voice = voice || pickVoice();
+      if (voice) { u.voice = voice; u.lang = voice.lang; }
+      const s = line('Sound:', 'playing… (' + synth.getVoices().length + ' voices available)');
+      u.onend = () => { s.lastChild.textContent = ' played. If you heard nothing, turn up the volume' + (IOS ? ' and switch off Silent mode (the ring/silent switch or Action button).' : '.'); };
+      u.onerror = e => { s.className = 'line error'; s.lastChild.textContent = ' failed (' + (e.error || 'unknown') + ')'; };
+      synth.speak(u);
+    }
+
+    // 2) Microphone permission
+    const p = await primeMic();
+    line('Mic access:', p === true ? 'allowed'
+      : p === 'NotFoundError' ? 'no microphone found'
+      : 'blocked (' + p + ')' + (IOS ? ': Settings > Safari > Microphone' : ': allow it from the lock icon in the address bar'), p !== true);
+
+    // 3) Speech to text
+    if (!SR) { line('Talk to text:', 'not supported in this browser. Use ' + (IOS ? 'Safari.' : 'Chrome.'), true); return; }
+    await new Promise(r => setTimeout(r, synth ? 3500 : 0)); // let the sound test finish first
+    const t = line('Talk to text:', 'listening for 5 seconds… say something');
+    const r = new SR();
+    r.lang = navigator.language || 'en-US'; r.interimResults = true; r.continuous = true;
+    let heard = '', err = '';
+    r.onresult = e => { heard = joinResults(e.results); t.lastChild.textContent = ' heard: "' + heard + '"'; };
+    r.onerror = e => { err = e.error; };
+    r.onend = () => {
+      if (heard) t.lastChild.textContent = ' working. Heard: "' + heard + '"';
+      else { t.className = 'line error'; t.lastChild.textContent = ' ' + (err ? (SR_ERRORS[err] || 'error: ' + err) : 'heard nothing. Check the mic isn\'t muted.'); }
+    };
+    try { r.start(); setTimeout(() => { try { r.stop(); } catch (e) {} }, 5000); }
+    catch (e) { t.className = 'line error'; t.lastChild.textContent = ' could not start (' + e.message + ')'; }
+  }
+
   // ---------- Events ----------
   el.startBtn.onclick = begin;
   el.restartBtn.onclick = () => { store.clear(); state.history = []; state.force = true; begin(); };
   el.sendBtn.onclick = () => sendAnswer();
-  el.micBtn.onclick = () => { if (state.listening) { stopListening(); if (el.input.value.trim() && state.autoSend) sendAnswer(); } else startListening(); };
-  el.repeatBtn.onclick = async () => { stopListening(); await speak(lastAgent()); if (state.voiceOn && SR) startListening(); };
+  el.micBtn.onclick = () => { if (state.listening) { stopListening(); if (el.input.value.trim() && state.autoSend) sendAnswer(); } else startListening(true); };
+  el.repeatBtn.onclick = async () => { stopListening(); stopSpeaking(); await new Promise(r => setTimeout(r, 150)); await speak(lastAgent()); if (state.voiceOn && SR) startListening(); };
+  el.testBtn.onclick = runTest;
   el.skipBtn.onclick = () => sendAnswer('Skip this one.');
   el.finishBtn.onclick = finish;
   el.tVoice.onclick = () => { state.voiceOn = !state.voiceOn; if (!state.voiceOn) stopSpeaking(); store.save(); render(); };
@@ -452,6 +553,8 @@
   async function init() {
     const saved = store.load();
     if (saved) { state.history = saved.history || []; state.voiceOn = saved.voiceOn !== false; state.autoSend = saved.autoSend !== false; }
+    const warn = envWarning();
+    if (warn) { el.envWarn.textContent = warn; el.envWarn.hidden = false; }
 
     if (!DEMO && (!API || !TOKEN)) {
       el.introText.innerHTML = 'Open this page from your debrief notification.<br><br>To try it without a backend, add <b>?demo</b> to the address.';
