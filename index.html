@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<title>Meeting Debrief</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --ink: #0f172a; --muted: #64748b; --line: #e2e8f0;
+    --accent: #1f6feb; --accent-ink: #ffffff; --agent: #eef2ff; --user: #1f6feb; --danger: #dc2626; --ok: #16a34a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1020; --card: #121a2e; --ink: #e5e7eb; --muted: #94a3b8; --line: #1f2a44; --agent: #1b2440; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--ink); -webkit-font-smoothing: antialiased;
+  }
+  .app { max-width: 620px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; padding: 16px 16px 0; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  header h1 { font-size: 15px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; color: var(--muted); margin: 0; }
+  .toggles { display: flex; gap: 6px; }
+  .chip { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 999px; padding: 5px 10px; font-size: 13px; cursor: pointer; }
+  .chip[aria-pressed="false"] { color: var(--muted); text-decoration: line-through; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+  .meeting h2 { font-size: 19px; margin: 0 0 4px; line-height: 1.25; }
+  .meeting .meta { color: var(--muted); font-size: 14px; }
+  .center { text-align: center; }
+  .btn { appearance: none; border: 0; border-radius: 12px; padding: 14px 18px; font-size: 16px; font-weight: 600; cursor: pointer; background: var(--accent); color: var(--accent-ink); }
+  .btn.secondary { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  .btn.small { padding: 8px 12px; font-size: 14px; font-weight: 500; }
+  .btn:disabled { opacity: .45; cursor: default; }
+  .btn.block { width: 100%; }
+  .hint { color: var(--muted); font-size: 14px; }
+  #intro { margin-top: 18px; display: grid; gap: 12px; }
+  #chat { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 16px 0 12px; }
+  .msg { max-width: 86%; padding: 10px 13px; border-radius: 16px; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.agent { background: var(--agent); align-self: flex-start; border-bottom-left-radius: 4px; }
+  .msg.user { background: var(--user); color: #fff; align-self: flex-end; border-bottom-right-radius: 4px; }
+  .typing { align-self: flex-start; color: var(--muted); font-size: 14px; padding: 4px 2px; }
+  .dock { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0 calc(12px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+  .status { text-align: center; font-size: 14px; color: var(--muted); min-height: 20px; margin-bottom: 8px; }
+  .row { display: flex; gap: 8px; align-items: flex-end; }
+  textarea { flex: 1; resize: none; min-height: 48px; max-height: 140px; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+             border-radius: 12px; padding: 12px; font: inherit; }
+  .mic { width: 64px; height: 64px; border-radius: 50%; border: 0; background: var(--accent); color: #fff; cursor: pointer; flex: none;
+         display: grid; place-items: center; transition: transform .15s; }
+  .mic svg { width: 28px; height: 28px; }
+  .mic.listening { background: var(--danger); animation: pulse 1.4s infinite; }
+  .mic:disabled { opacity: .45; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(220,38,38,.45); } 70% { box-shadow: 0 0 0 16px rgba(220,38,38,0); } 100% { box-shadow: 0 0 0 0 rgba(220,38,38,0); } }
+  .send { height: 48px; }
+  .actions { display: flex; gap: 8px; justify-content: center; margin-top: 10px; flex-wrap: wrap; }
+  .error { color: var(--danger); }
+  #report { margin: 16px 0 24px; display: grid; gap: 12px; }
+  #report h3 { margin: 0 0 6px; font-size: 15px; }
+  #report ul { margin: 0; padding-left: 20px; }
+  pre.note { white-space: pre-wrap; font: 14px/1.45 inherit; font-family: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin: 0; max-height: 320px; overflow: auto; }
+  .ok { color: var(--ok); font-weight: 600; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Meeting debrief</h1>
+    <div class="toggles" id="toggles" hidden>
+      <button class="chip" id="tVoice" aria-pressed="true" title="Read questions aloud">Voice</button>
+      <button class="chip" id="tAuto" aria-pressed="true" title="Send automatically when you pause">Auto-send</button>
+    </div>
+  </header>
+
+  <section class="card meeting" id="meetingCard" hidden>
+    <h2 id="mTitle"></h2>
+    <div class="meta" id="mMeta"></div>
+  </section>
+
+  <section id="intro">
+    <p class="hint" id="introText">Loading…</p>
+    <button class="btn block" id="startBtn" hidden>Start debrief</button>
+    <button class="btn secondary block" id="restartBtn" hidden>Start over</button>
+  </section>
+
+  <section id="chat" hidden aria-live="polite"></section>
+
+  <section class="dock" id="dock" hidden>
+    <div class="status" id="status"></div>
+    <div class="row">
+      <textarea id="input" rows="1" placeholder="Speak or type your answer…"></textarea>
+      <button class="btn send" id="sendBtn" aria-label="Send">Send</button>
+      <button class="mic" id="micBtn" aria-label="Answer by voice">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><path d="M12 18v4"/></svg>
+      </button>
+    </div>
+    <div class="actions">
+      <button class="btn secondary small" id="repeatBtn">Repeat</button>
+      <button class="btn secondary small" id="skipBtn">Skip</button>
+      <button class="btn secondary small" id="finishBtn">Finish &amp; send report</button>
+    </div>
+  </section>
+
+  <section id="report" hidden></section>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Setup ----------
+  const qs = new URLSearchParams(location.search);
+  const API = qs.get('api');
+  const TOKEN = qs.get('t');
+  const DEMO = qs.has('demo');
+  const PAUSE_MS = Math.max(1200, Number(qs.get('pause')) || 2600); // silence before auto-send
+  const STORE = 'debrief:' + (TOKEN || 'demo');
+
+  const $ = id => document.getElementById(id);
+  const el = {
+    toggles: $('toggles'), tVoice: $('tVoice'), tAuto: $('tAuto'),
+    meetingCard: $('meetingCard'), mTitle: $('mTitle'), mMeta: $('mMeta'),
+    intro: $('intro'), introText: $('introText'), startBtn: $('startBtn'), restartBtn: $('restartBtn'),
+    chat: $('chat'), dock: $('dock'), status: $('status'), input: $('input'),
+    sendBtn: $('sendBtn'), micBtn: $('micBtn'), repeatBtn: $('repeatBtn'), skipBtn: $('skipBtn'), finishBtn: $('finishBtn'),
+    report: $('report'),
+  };
+
+  const state = {
+    history: [], meeting: null, busy: false, speaking: false, listening: false,
+    voiceOn: true, autoSend: true, force: false, finished: false,
+  };
+
+  const store = {
+    load() { try { return JSON.parse(localStorage.getItem(STORE) || 'null'); } catch (e) { return null; } },
+    save() { try { localStorage.setItem(STORE, JSON.stringify({ history: state.history, voiceOn: state.voiceOn, autoSend: state.autoSend })); } catch (e) {} },
+    clear() { try { localStorage.removeItem(STORE); } catch (e) {} },
+  };
+
+  // ---------- Backend ----------
+  async function api(action, extra) {
+    if (DEMO) return demoApi(action, extra || {});
+    const res = await fetch(API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // avoids a CORS preflight with Apps Script
+      body: JSON.stringify(Object.assign({ action, token: TOKEN }, extra || {})),
+    });
+    let data;
+    try { data = await res.json(); } catch (e) { throw new Error('The server sent an unexpected response (' + res.status + '). Check that the web app is deployed with access "Anyone".'); }
+    if (!data.ok) throw new Error(data.error || 'Something went wrong.');
+    return data;
+  }
+
+  // ---------- Speech out ----------
+  const synth = 'speechSynthesis' in window ? window.speechSynthesis : null;
+  let voice = null, utterance = null;
+  function pickVoice() {
+    if (!synth) return null;
+    const vs = synth.getVoices();
+    const lang = (navigator.language || 'en-US').slice(0, 2);
+    const prefs = [/Samantha|Ava|Allison|Google US English|Aria|Jenny|Natural/i];
+    for (const re of prefs) { const v = vs.find(v => re.test(v.name) && v.lang.startsWith(lang)); if (v) return v; }
+    return vs.find(v => v.lang === navigator.language) || vs.find(v => v.lang.startsWith(lang)) || null;
+  }
+  if (synth) synth.onvoiceschanged = () => { voice = pickVoice(); };
+
+  function speak(text) {
+    return new Promise(resolve => {
+      if (!state.voiceOn || !synth || !text) return resolve();
+      synth.cancel();
+      utterance = new SpeechSynthesisUtterance(text);
+      voice = voice || pickVoice();
+      if (voice) { utterance.voice = voice; utterance.lang = voice.lang; }
+      utterance.rate = 1.05;
+      let finished = false;
+      const done = () => { if (finished) return; finished = true; clearTimeout(guard); state.speaking = false; render(); resolve(); };
+      const guard = setTimeout(done, 4000 + text.split(/\s+/).length * 550); // some browsers never fire onend
+      utterance.onend = done; utterance.onerror = done;
+      state.speaking = true; render();
+      synth.speak(utterance);
+    });
+  }
+  function stopSpeaking() { if (synth) synth.cancel(); state.speaking = false; }
+
+  // ---------- Speech in ----------
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec = null, base = '', silenceTimer = null, idleTimer = null, wantListening = false, restarts = 0;
+
+  function joinResults(results) {
+    // Some Android builds repeat earlier text inside later results; keep the longest version.
+    const pieces = [];
+    for (let i = 0; i < results.length; i++) {
+      const t = results[i][0].transcript.trim();
+      if (!t) continue;
+      const last = pieces[pieces.length - 1];
+      if (last && t.toLowerCase().startsWith(last.toLowerCase())) pieces[pieces.length - 1] = t;
+      else pieces.push(t);
+    }
+    return pieces.join(' ');
+  }
+
+  function startListening() {
+    if (!SR) { el.input.focus(); return; }
+    if (state.busy || state.finished) return;
+    stopSpeaking();
+    clearTimers();
+    base = el.input.value.trim();
+    wantListening = true; restarts = 0;
+    if (rec) { const old = rec; rec = null; try { old.abort(); } catch (e) {} }
+    const r = new SR();
+    rec = r;
+    r.lang = navigator.language || 'en-US';
+    r.continuous = true;
+    r.interimResults = true;
+    r.onresult = e => {
+      if (rec !== r) return;
+      const heard = joinResults(e.results);
+      el.input.value = (base ? base + ' ' : '') + heard;
+      autoGrow();
+      armSilence();
+    };
+    r.onerror = e => {
+      if (rec !== r) return;
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        wantListening = false;
+        setStatus('Microphone is blocked. Allow mic access for this site, or type your answer.', true);
+      }
+    };
+    r.onend = () => {
+      if (rec !== r) return; // an older session ending; ignore
+      if (wantListening && restarts < 25) {
+        restarts++;
+        base = el.input.value.trim();
+        try { r.start(); return; } catch (e) { /* fall through */ }
+      }
+      wantListening = false; state.listening = false; render();
+    };
+    try {
+      r.start();
+      state.listening = true;
+      idleTimer = setTimeout(() => { if (!el.input.value.trim()) { stopListening(); setStatus('Tap the mic when you\'re ready to answer.'); } }, 15000);
+    } catch (e) {
+      state.listening = false;
+      setStatus('Tap the mic to answer.');
+    }
+    render();
+  }
+
+  function armSilence() {
+    clearTimeout(idleTimer);
+    clearTimeout(silenceTimer);
+    if (state.autoSend) silenceTimer = setTimeout(() => { if (el.input.value.trim()) sendAnswer(); }, PAUSE_MS);
+  }
+  function clearTimers() { clearTimeout(silenceTimer); clearTimeout(idleTimer); }
+  function stopListening() {
+    wantListening = false; clearTimers();
+    if (rec) { try { rec.stop(); } catch (e) {} }
+    state.listening = false; render();
+  }
+
+  // ---------- Conversation ----------
+  function addMsg(role, text) {
+    state.history.push({ role, text });
+    store.save();
+    drawMsg(role, text);
+  }
+  function drawMsg(role, text) {
+    const d = document.createElement('div');
+    d.className = 'msg ' + role;
+    d.textContent = text;
+    el.chat.appendChild(d);
+    el.chat.scrollTop = el.chat.scrollHeight;
+    d.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  }
+  let typingEl = null;
+  function setBusy(on, label) {
+    state.busy = on;
+    if (typingEl) { typingEl.remove(); typingEl = null; }
+    if (on) {
+      typingEl = document.createElement('div');
+      typingEl.className = 'typing';
+      typingEl.textContent = label || 'Thinking…';
+      el.chat.appendChild(typingEl);
+      typingEl.scrollIntoView({ block: 'end' });
+    }
+    render();
+  }
+
+  async function agentTurn() {
+    setBusy(true, 'Thinking…');
+    try {
+      const r = await api('turn', { history: state.history });
+      setBusy(false);
+      addMsg('agent', r.reply);
+      await speak(r.reply);
+      if (r.done) return finish();
+      if (state.voiceOn && SR && !state.finished) startListening();
+    } catch (err) {
+      setBusy(false);
+      showRetry(err, agentTurn);
+    }
+  }
+
+  function sendAnswer(text) {
+    const t = (typeof text === 'string' ? text : el.input.value).trim();
+    if (!t || state.busy || state.finished) return;
+    stopListening();
+    el.input.value = ''; autoGrow();
+    addMsg('user', t);
+    agentTurn();
+  }
+
+  async function finish() {
+    if (state.finished) return;
+    if (!state.history.some(m => m.role === 'user')) { setStatus('Answer at least one question first.', true); return; }
+    stopListening(); stopSpeaking();
+    setBusy(true, 'Writing your call report…');
+    try {
+      const r = await api('finish', { history: state.history, force: state.force });
+      setBusy(false);
+      state.finished = true;
+      store.clear();
+      showReport(r);
+    } catch (err) {
+      setBusy(false);
+      showRetry(err, finish);
+    }
+  }
+
+  function showRetry(err, fn) {
+    const d = document.createElement('div');
+    d.className = 'typing error';
+    d.textContent = (err && err.message || 'Something went wrong.') + ' ';
+    const b = document.createElement('button');
+    b.className = 'btn secondary small'; b.textContent = 'Try again';
+    b.onclick = () => { d.remove(); fn(); };
+    d.appendChild(b);
+    el.chat.appendChild(d);
+    d.scrollIntoView({ block: 'end' });
+  }
+
+  // ---------- Report view ----------
+  function showReport(r) {
+    el.dock.hidden = true; el.toggles.hidden = true;
+    const box = el.report; box.hidden = false; box.innerHTML = '';
+    const add = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
+
+    if (r.alreadySent) {
+      const c = add('div', null, 'card');
+      c.appendChild(add('p', 'This report was already sent' + (r.emailedTo ? ' to ' + r.emailedTo : '') + '.', 'ok'));
+      box.appendChild(c);
+      return;
+    }
+    const rep = r.report || {};
+    const head = add('div', null, 'card');
+    head.appendChild(add('p', '✓ Call report emailed' + (r.emailedTo ? ' to ' + r.emailedTo : ''), 'ok'));
+    if (rep.summary) head.appendChild(add('p', rep.summary));
+    box.appendChild(head);
+
+    if (rep.next_steps && rep.next_steps.length) {
+      const c = add('div', null, 'card'); c.appendChild(add('h3', 'Next steps'));
+      const ul = add('ul');
+      rep.next_steps.forEach(n => ul.appendChild(add('li', n.action + (n.owner ? ' (' + n.owner + ')' : '') + (n.due ? ', due ' + n.due : ''))));
+      c.appendChild(ul); box.appendChild(c);
+    }
+    if (rep.crm_note) {
+      const c = add('div', null, 'card'); c.appendChild(add('h3', 'CRM note'));
+      const pre = add('pre', rep.crm_note, 'note'); c.appendChild(pre);
+      const b = add('button', 'Copy CRM note', 'btn block'); b.style.marginTop = '10px';
+      b.onclick = async () => {
+        try { await navigator.clipboard.writeText(rep.crm_note); }
+        catch (e) { const sel = getSelection(); const rg = document.createRange(); rg.selectNodeContents(pre); sel.removeAllRanges(); sel.addRange(rg); document.execCommand('copy'); }
+        b.textContent = 'Copied ✓'; setTimeout(() => { b.textContent = 'Copy CRM note'; }, 2000);
+      };
+      c.appendChild(b); box.appendChild(c);
+    }
+    box.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  // ---------- UI state ----------
+  let statusOverride = null;
+  function setStatus(text, isError) { statusOverride = { text, isError }; render(); }
+  function render() {
+    el.micBtn.classList.toggle('listening', state.listening);
+    el.micBtn.disabled = state.busy || !SR;
+    el.micBtn.hidden = !SR;
+    el.sendBtn.disabled = state.busy;
+    el.skipBtn.disabled = state.busy;
+    el.finishBtn.disabled = state.busy;
+    el.repeatBtn.disabled = state.busy || !lastAgent();
+    el.tVoice.setAttribute('aria-pressed', String(state.voiceOn));
+    el.tAuto.setAttribute('aria-pressed', String(state.autoSend));
+    el.tAuto.hidden = !SR;
+
+    let s = '', err = false;
+    if (statusOverride && !state.listening && !state.speaking && !state.busy) { s = statusOverride.text; err = statusOverride.isError; }
+    else if (state.busy) s = '';
+    else if (state.speaking) s = 'Speaking… tap the mic to interrupt';
+    else if (state.listening) s = state.autoSend ? 'Listening… pause when you\'re done' : 'Listening… tap Send when you\'re done';
+    else if (!SR) s = 'Voice input isn\'t available in this browser. Type, or use your keyboard\'s dictation key.';
+    else s = 'Tap the mic to answer';
+    if (state.listening || state.speaking || state.busy) statusOverride = null;
+    el.status.textContent = s;
+    el.status.classList.toggle('error', err);
+  }
+  function lastAgent() { for (let i = state.history.length - 1; i >= 0; i--) if (state.history[i].role === 'agent') return state.history[i].text; return ''; }
+  function autoGrow() { el.input.style.height = 'auto'; el.input.style.height = Math.min(140, el.input.scrollHeight) + 'px'; }
+
+  function showMeeting(m) {
+    el.meetingCard.hidden = false;
+    el.mTitle.textContent = m.title;
+    const start = new Date(m.start), end = new Date(m.end);
+    const when = start.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' +
+      start.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '–' + end.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    el.mMeta.textContent = when + (m.attendees && m.attendees.length ? ' · ' + m.attendees.join(', ') : '');
+  }
+
+  // ---------- Wake lock (keep the screen on during the debrief) ----------
+  let wakeLock = null;
+  async function keepAwake() { try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && !el.dock.hidden) keepAwake(); });
+
+  // ---------- Start ----------
+  async function begin() {
+    // Unlock audio on iOS: speech must start inside a tap.
+    if (synth) { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); }
+    keepAwake();
+    el.intro.hidden = true; el.chat.hidden = false; el.dock.hidden = false; el.toggles.hidden = false;
+    state.history.forEach(m => drawMsg(m.role, m.text));
+    render();
+    if (!state.history.length) return agentTurn();
+    const last = state.history[state.history.length - 1];
+    if (last.role === 'user') return agentTurn();
+    await speak(last.text);
+    if (state.voiceOn && SR) startListening();
+  }
+
+  // ---------- Events ----------
+  el.startBtn.onclick = begin;
+  el.restartBtn.onclick = () => { store.clear(); state.history = []; state.force = true; begin(); };
+  el.sendBtn.onclick = () => sendAnswer();
+  el.micBtn.onclick = () => { if (state.listening) { stopListening(); if (el.input.value.trim() && state.autoSend) sendAnswer(); } else startListening(); };
+  el.repeatBtn.onclick = async () => { stopListening(); await speak(lastAgent()); if (state.voiceOn && SR) startListening(); };
+  el.skipBtn.onclick = () => sendAnswer('Skip this one.');
+  el.finishBtn.onclick = finish;
+  el.tVoice.onclick = () => { state.voiceOn = !state.voiceOn; if (!state.voiceOn) stopSpeaking(); store.save(); render(); };
+  el.tAuto.onclick = () => { state.autoSend = !state.autoSend; clearTimeout(silenceTimer); store.save(); render(); };
+  el.input.addEventListener('input', () => { if (state.listening) stopListening(); autoGrow(); }); // typing takes over from the mic
+  el.input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !/Mobi/i.test(navigator.userAgent)) { e.preventDefault(); sendAnswer(); } });
+
+  async function init() {
+    const saved = store.load();
+    if (saved) { state.history = saved.history || []; state.voiceOn = saved.voiceOn !== false; state.autoSend = saved.autoSend !== false; }
+
+    if (!DEMO && (!API || !TOKEN)) {
+      el.introText.innerHTML = 'Open this page from your debrief notification.<br><br>To try it without a backend, add <b>?demo</b> to the address.';
+      return;
+    }
+    try {
+      const ctx = await api('context');
+      state.meeting = ctx.meeting;
+      showMeeting(ctx.meeting);
+      if (ctx.status === 'done') {
+        el.introText.textContent = 'This debrief is finished. The report was emailed' + (ctx.emailedTo ? ' to ' + ctx.emailedTo : '') + '.';
+        el.restartBtn.hidden = false; el.restartBtn.textContent = 'Redo debrief and resend';
+        state.history = []; store.clear();
+        return;
+      }
+      el.introText.textContent = state.history.length
+        ? 'You have a debrief in progress.'
+        : 'A few quick questions about this meeting. Takes about 2 minutes, and the call report is emailed to you.';
+      el.startBtn.hidden = false;
+      el.startBtn.textContent = state.history.length ? 'Resume debrief' : 'Start debrief';
+      if (state.history.length) el.restartBtn.hidden = false;
+    } catch (err) {
+      el.introText.textContent = err.message;
+      el.introText.classList.add('error');
+    }
+  }
+
+  // ---------- Demo mode (no backend; canned questions) ----------
+  function demoApi(action, extra) {
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const qs = [
+      'Hi! Quick debrief on your Acme product feedback call. How did it go overall?',
+      'Got it. Who was the main decision maker in the room, and what is their role?',
+      'What were their biggest pain points or requests about the product?',
+      'Which specific feature did they push back on, if any?',
+      'What are the next steps, and who owns each one, by when?',
+      'Anything else I should capture, or anything to correct?',
+      'Thanks, your call report is on its way.',
+    ];
+    if (action === 'context') return wait(200).then(() => ({ ok: true, status: 'pending', meeting: {
+      title: 'DEMO: Acme Corp product feedback call', start: new Date(Date.now() - 35 * 60000).toISOString(),
+      end: new Date(Date.now() - 5 * 60000).toISOString(), attendees: ['Jordan Lee', 'Priya Shah'] } }));
+    if (action === 'turn') {
+      const n = extra.history.filter(m => m.role === 'user').length;
+      return wait(500).then(() => ({ ok: true, reply: qs[Math.min(n, qs.length - 1)], done: n >= qs.length - 1 }));
+    }
+    if (action === 'finish') {
+      const said = extra.history.filter(m => m.role === 'user').map(m => '- ' + m.text).join('\n');
+      return wait(900).then(() => ({ ok: true, emailedTo: 'you@example.com (demo, nothing sent)', report: {
+        summary: 'Demo report. With the real backend, the AI writes a structured summary from your answers.',
+        next_steps: [{ action: 'Send pricing proposal', owner: 'You', due: '2026-12-18' }],
+        crm_note: 'SUMMARY\n- Demo mode: your answers are listed below.\n\nYOUR ANSWERS\n' + said } }));
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>
